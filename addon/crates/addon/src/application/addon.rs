@@ -7,6 +7,7 @@ use crate::{
     application::error::HandlerError,
     domain::config::Config,
     domain::content_type::ContentType,
+    domain::episode_guard::retain_requested_episode,
     domain::filter,
     domain::models::{CatalogMeta, ItemMeta, Record},
     domain::repository::TorrentRepository,
@@ -156,7 +157,8 @@ impl Addon {
             let imdb_id = parts.next().unwrap_or_default();
             let season = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
             let episode = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
-            return self.repository.imdb_series_entries(imdb_id, season, episode).await;
+            let records = self.repository.imdb_series_entries(imdb_id, season, episode).await?;
+            return Ok(retain_requested_episode(records, season, episode));
         }
         if KITSU.is_match(id) {
             let mut parts = id.split(':');
