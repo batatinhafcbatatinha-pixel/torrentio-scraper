@@ -43,9 +43,10 @@ pub fn to_stream_info(record: &Record) -> Stream {
         join_parts_vec(&binge_group_parts(record, same_info, quality.as_deref(), &torrent_info, &file_info), "|")
             .map(|joined| format!("torrentio|{joined}"));
     let filename = record.file_index.map(|_| record.title.rsplit('/').next().unwrap_or_default().to_owned());
-    let behavior_hints = (binge_group.is_some() || filename.is_some()).then(|| BehaviorHints {
+    let behavior_hints = (binge_group.is_some() || filename.is_some() || record.size.is_some()).then(|| BehaviorHints {
         binge_group,
         filename,
+        video_size: record.size.filter(|size| *size > 0),
         ..BehaviorHints::default()
     });
 

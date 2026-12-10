@@ -71,3 +71,14 @@ With Redis in the loop the hot path is bounded by Redis itself for both implemen
 
 In production a Node process sat at 0.8-1.7 GB. The Rust process starts around 0.25 GB and grows with the stream cache, which
 holds zstd-compressed JSON (about 5.5 KB per entry, an 800 MB budget by default).
+
+## Slow connections
+
+Choose **By resolution then smallest file (slow connections)** (sort=qualitysmallest).
+4K/2160p share one resolution bucket; smaller files come first, unknown sizes last.
+Exact file bytes are used when available. At equal cost, efficient HEVC/AV1 WEB releases
+beat remuxes. Language preferences, minimum seeders and per-resolution limits still apply.
+If every candidate supplies behaviorHints.durationSeconds, cost is average bitrate
+(bytes × 8 / seconds); otherwise size is the fallback for releases of the same title.
+The scraper does not know duration for most releases, so this mode never downloads or
+probes every torrent just to sort it. Codec compatibility still depends on the player.

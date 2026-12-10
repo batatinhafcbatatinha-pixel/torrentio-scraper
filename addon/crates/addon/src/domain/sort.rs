@@ -18,6 +18,7 @@ pub enum SortOrder {
     #[default]
     QualitySeeders,
     QualitySize,
+    QualitySmallest,
     Seeders,
     Size,
 }
@@ -27,6 +28,7 @@ impl SortOrder {
         match value.to_lowercase().as_str() {
             "seeders" => Self::Seeders,
             "size" => Self::Size,
+            "qualitysmallest" => Self::QualitySmallest,
             "qualitysize" => Self::QualitySize,
             _ => Self::QualitySeeders,
         }
@@ -35,6 +37,7 @@ impl SortOrder {
     fn limit_bucket(self, stream: &Stream) -> String {
         match self {
             Self::QualitySeeders | Self::QualitySize => extract_quality(&stream.name),
+            Self::QualitySmallest => compact_resolution(&stream.name).to_string(),
             Self::Seeders | Self::Size => String::new(),
         }
     }
@@ -43,6 +46,7 @@ impl SortOrder {
         match self {
             Self::QualitySeeders => "quality",
             Self::QualitySize => "qualitysize",
+            Self::QualitySmallest => "qualitysmallest",
             Self::Seeders => "seeders",
             Self::Size => "size",
         }
@@ -57,6 +61,7 @@ pub struct SortOption {
 pub const SORT_OPTIONS: &[SortOption] = &[
     SortOption { key: "quality", description: "By quality then seeders" },
     SortOption { key: "qualitysize", description: "By quality then size" },
+    SortOption { key: "qualitysmallest", description: "By resolution then smallest file (slow connections)" },
     SortOption { key: "seeders", description: "By seeders" },
     SortOption { key: "size", description: "By size" },
 ];
@@ -83,6 +88,24 @@ pub fn sort_streams(streams: Vec<Stream>, config: &Config) -> Vec<Stream> {
 fn sort_group(streams: Vec<Stream>, config: &Config) -> Vec<Stream> {
     let sorted = filter_by_seeders(streams, config);
     match config.preferences().sort {
+        SortOrder::QualitySmallest => {
+            let mut streams = sorted;
+            // No network probes: size is the fallback for releases of the same title.
+            let by_bitrate = streams.iter().all(|stream| duration_seconds(stream).is_some());
+            streams.sort_by_cached_key(|stream| {
+                let size = stream.behavior_hints.as_ref().and_then(|hints| hints.video_size)
+                    .filter(|size| *size > 0).map_or_else(|| extract_size(&stream.title), |size| size as u64);
+                let cost = if by_bitrate {
+                    ((size as f64 * 8.0) / duration_seconds(stream).unwrap_or(1.0)).ceil() as u64
+                } else { size };
+                let title = stream.title.to_ascii_lowercase();
+                let efficient_web = (title.contains("web-dl") || title.contains("webdl") || title.contains("webrip"))
+                    && ["hevc", "h265", "h.265", "x265", "av1"].iter().any(|codec| title.contains(codec));
+                (std::cmp::Reverse(compact_resolution(&stream.name)), size == 0, cost,
+                    title.contains("remux"), !efficient_web)
+            });
+            streams
+        }
         SortOrder::Seeders => sorted,
         SortOrder::Size => sort_by_size(sorted),
         SortOrder::QualitySize => sort_by_quality(sorted, true),
@@ -132,6 +155,25 @@ fn sort_by_quality(streams: Vec<Stream>, nested_by_size: bool) -> Vec<Stream> {
     }
     groups.sort_by(|(a, _), (b, _)| compare_qualities(a, b));
     groups.into_iter().flat_map(|(_, members)| if nested_by_size { sort_by_size(members) } else { members }).collect()
+}
+
+// Optional extension explicitly in seconds; never guess duration units.
+fn duration_seconds(stream: &Stream) -> Option<f64> {
+    stream.behavior_hints.as_ref()?.extra.get("durationSeconds")?.as_f64()
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+}
+
+fn compact_resolution(name: &str) -> u32 {
+    let label = name.lines().nth(1).unwrap_or_default();
+    if let Some(resolution) = RESOLUTION.find(label) {
+        leading_integer(resolution.as_str()).unwrap_or(0)
+    } else if EIGHT_K.is_match(label) {
+        4320
+    } else if FOUR_K.is_match(label) {
+        2160
+    } else {
+        0
+    }
 }
 
 fn resolution_of(quality: &str) -> Option<u32> {
@@ -198,6 +240,54 @@ mod tests {
         assert_eq!(extract_quality("Torrentio\n4k"), "2060p");
         assert_eq!(extract_quality("Torrentio\nBluRay"), Quality::Other.label());
         assert_eq!(extract_quality("Torrentio\nCAM"), Quality::Cam.label());
+    }
+
+    #[test]
+    fn compact_files_group_4k_labels_and_put_unknown_size_last() {
+        let streams = vec![
+            stream("T\n4k HDR", "💾 20 GB"),
+            stream("T\n720p", "💾 1 GB"),
+            stream("T\n2160p", "missing"),
+            stream("T\n2160p", "💾 4 GB"),
+        ];
+        let sorted = sort_streams(streams, &Config::parse("sort=qualitysmallest"));
+        let titles: Vec<_> = sorted.iter().map(|stream| stream.title.as_str()).collect();
+        assert_eq!(titles, ["💾 4 GB", "💾 20 GB", "missing", "💾 1 GB"]);
+    }
+
+    #[test]
+    fn compact_sort_uses_measured_bitrate_when_all_durations_are_known() {
+        let with_duration = |size, seconds| {
+            let mut item = stream("T\n2160p", "release");
+            item.behavior_hints = Some(crate::domain::stream::BehaviorHints {
+                video_size: Some(size),
+                extra: serde_json::from_value(serde_json::json!({"durationSeconds": seconds})).unwrap(),
+                ..Default::default()
+            });
+            item
+        };
+        let sorted = sort_streams(vec![with_duration(1000, 10), with_duration(2000, 100)], &Config::parse("sort=qualitysmallest"));
+        assert_eq!(sorted[0].behavior_hints.as_ref().unwrap().video_size, Some(2000));
+    }
+
+    #[test]
+    fn compact_sort_prefers_efficient_web_over_remux_at_equal_size() {
+        let sorted = sort_streams(vec![
+            stream("T\n4K", "REMUX 💾 4 GB"),
+            stream("T\n2160p", "WEB-DL HEVC 💾 4 GB"),
+        ], &Config::parse("sort=qualitysmallest|limit=1"));
+        assert_eq!(sorted.len(), 1);
+        assert!(sorted[0].title.contains("WEB-DL"));
+    }
+
+    #[test]
+    fn compact_sort_respects_minimum_seeders() {
+        let sorted = sort_streams(vec![
+            stream("T\n4K", "👤 0 💾 1 GB"),
+            stream("T\n2160p", "👤 10 💾 4 GB"),
+        ], &Config::parse("sort=qualitysmallest|minseeders=2"));
+        assert_eq!(sorted.len(), 1);
+        assert!(sorted[0].title.contains("4 GB"));
     }
 
     #[test]
