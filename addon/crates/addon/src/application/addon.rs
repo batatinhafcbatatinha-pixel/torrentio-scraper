@@ -118,6 +118,10 @@ impl Addon {
             self.request_queue.wrap(id, || self.resolve_streams(content_type, id, caller)).await?
         };
         let streams = filter::apply(&cached, config, content_type);
+        // Also guard cached public responses before sorting or debrid conversion.
+        let streams = if content_type == ContentType::Series {
+            crate::domain::episode_guard::retain_requested_streams(streams, id)
+        } else { streams };
         let mut streams = sort_streams(streams, config);
         enrich_stream_sources(&mut streams);
         let streams = self.mochs.apply(streams, config).await;

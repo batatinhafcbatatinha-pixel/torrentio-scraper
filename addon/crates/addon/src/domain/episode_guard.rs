@@ -91,3 +91,43 @@ mod tests {
         assert_eq!(titles(&retain_requested_episode(records, 1, 2)), ["Show.S01E02.mkv", "Episode Name.mkv"]);
     }
 }
+
+/// Guard protocol streams after cache retrieval; filenames take precedence over pack titles.
+pub fn retain_requested_streams(streams: Vec<crate::domain::stream::Stream>, id: &str) -> Vec<crate::domain::stream::Stream> {
+    let parts: Vec<_> = id.split(':').collect();
+    if parts.len() != 3 || !parts[0].starts_with("tt") { return streams; }
+    let (Ok(season), Ok(episode)) = (parts[1].parse::<i32>(), parts[2].parse::<i32>()) else { return streams; };
+    let verdicts: Vec<_> = streams.iter().map(|stream| {
+        let filename = stream.behavior_hints.as_ref().and_then(|h| h.filename.as_deref()).filter(|s| !s.trim().is_empty());
+        names_episode(filename.unwrap_or_else(|| stream.title.lines().next().unwrap_or("")), season, episode)
+    }).collect();
+    if !verdicts.contains(&Some(true)) { return streams; }
+    streams.into_iter().zip(verdicts).filter(|(_, verdict)| *verdict != Some(false)).map(|(stream, _)| stream).collect()
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use crate::domain::stream::{Stream, BehaviorHints};
+    fn stream(title: &str, filename: Option<&str>) -> Stream {
+        Stream { title: title.into(), behavior_hints: filename.map(|f| BehaviorHints { filename: Some(f.into()), ..Default::default() }), ..Default::default() }
+    }
+    #[test]
+    fn public_bourdain_response_drops_three_wrong_entries() {
+        let streams = vec![
+            stream("Season 7", Some("Anthony.Bourdain.No.Reservations.S07E17.720p.Holiday.Special.mkv")),
+            stream("Season 4", Some("Anthony.Bourdain.No.Reservations.S04E17.720p.Spain.mkv")),
+            stream("Collection", Some("2-08 US Mexico Border.avi")),
+            stream("Anthony.Bourdain.No.Reservations.S07E17.Holiday.Special.HDTV.Xvi", None),
+            stream("Collection", Some("Anthony Bourdain- No Reservations - S02E08 - Mexico & US Border.avi")),
+        ];
+        let result = retain_requested_streams(streams, "tt0475900:2:8");
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().all(|s| s.title == "Collection"));
+    }
+    #[test]
+    fn preserves_unknown_files_and_unconfirmed_numbering() {
+        assert_eq!(retain_requested_streams(vec![stream("Show.S07E17", Some("unknown.avi")), stream("Show.S02E08", None)], "tt1:2:8").len(), 2);
+        assert_eq!(retain_requested_streams(vec![stream("Show.S07E17", None)], "tt1:2:8").len(), 1);
+    }
+}
