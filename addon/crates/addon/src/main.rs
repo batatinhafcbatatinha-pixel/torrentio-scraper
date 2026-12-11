@@ -44,8 +44,13 @@ async fn run() -> anyhow::Result<()> {
     logging::init();
     let metrics = Metrics::new();
     metrics.spawn_lag_sampler();
-    let database_url = env("DATABASE_URI").context("DATABASE_URI is required")?;
-    let repository = Arc::new(Repository::connect(&database_url, metrics.clone())?);
+    let repository: Arc<dyn TorrentRepository> = if let Some(source) = env("TORRENTIO_SOURCE_URL") {
+        tracing::info!("Using public catalog source; filtering and sorting run locally");
+        Arc::new(addon::infrastructure::public_source::PublicSource::new(&source)?)
+    } else {
+        let database_url = env("DATABASE_URI").context("Set DATABASE_URI or TORRENTIO_SOURCE_URL")?;
+        Arc::new(Repository::connect(&database_url, metrics.clone())?)
+    };
 
     let mut invalidations = None;
     let stores = match env("MONGODB_URI") {
@@ -114,6 +119,7 @@ async fn run() -> anyhow::Result<()> {
 }
 
 async fn shutdown() {
+    #[cfg(unix)]
     let terminate = async {
         match signal::unix::signal(signal::unix::SignalKind::terminate()) {
             Ok(mut stream) => {
@@ -122,6 +128,8 @@ async fn shutdown() {
             Err(_) => std::future::pending::<()>().await,
         }
     };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
     tokio::select! {
         _ = signal::ctrl_c() => tracing::info!("Received SIGINT, shutting down gracefully"),
         () = terminate => tracing::info!("Received SIGTERM, shutting down gracefully"),

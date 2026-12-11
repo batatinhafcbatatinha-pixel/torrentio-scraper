@@ -202,6 +202,8 @@ impl Repository {
 
 #[async_trait]
 impl TorrentRepository for Repository {
+    async fn close(&self) { Repository::close(self).await; }
+
     async fn torrent(&self, info_hash: &str) -> anyhow::Result<Option<TorrentRow>> {
         let rows = self.fetch_all(sqlx::query_as::<_, TorrentColumns>(TORRENT_SQL).bind(info_hash)).await?;
         Ok(rows.into_iter().next().map(TorrentRow::from))

@@ -133,6 +133,10 @@ impl Addon {
         self.cache
             .wrap_stream(id, || async {
                 self.rate_limiter.charge(caller, Budget::Miss);
+                if let Some(streams) = self.repository.source_streams(content_type.as_str(), id).await.map_err(HandlerError::failed)? {
+                    if streams.is_empty() { self.rate_limiter.charge(caller, Budget::Empty); }
+                    return Ok(streams);
+                }
                 let records = self.db_limiter.run(self.records(content_type, id)).await?;
                 if records.is_empty() {
                     self.rate_limiter.charge(caller, Budget::Empty);

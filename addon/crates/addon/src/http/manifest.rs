@@ -9,7 +9,7 @@ use crate::{
 
 pub fn manifest(config: &Config) -> Value {
     json!({
-        "id": "com.stremio.torrentio.addon",
+        "id": "io.github.batatinhafcbatatinha.torrentio",
         "version": "0.0.15",
         "name": name(config),
         "description": description(config),
@@ -28,7 +28,7 @@ fn configured_mochs(config: &Config) -> impl Iterator<Item = &'static crate::pro
 
 fn name(config: &Config) -> String {
     let suffix = configured_mochs(config).map(|moch| moch.short_name).collect::<Vec<_>>().join("/");
-    ["Torrentio", suffix.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ")
+    ["Torrentio Fork", suffix.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ")
 }
 
 fn description(config: &Config) -> String {
@@ -45,7 +45,7 @@ fn description(config: &Config) -> String {
     let possible_mochs = MOCHS.iter().map(|moch| moch.name).collect::<Vec<_>>().join("/");
     let mochs = if enabled_mochs.is_empty() { String::new() } else { format!(" and {enabled_mochs} enabled") };
     format!(
-        "Provides torrent streams from scraped torrent providers. Currently supports {providers}{mochs}. To configure providers, {possible_mochs} support and other settings visit https://torrentio.strem.fun"
+        "Provides torrent streams from scraped torrent providers. Currently supports {providers}{mochs}. To configure providers, {possible_mochs} support and other settings visit {}/configure", config.host()
     )
 }
 
@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn names_the_addon_after_configured_debrid() {
         let config = Config::parse("realdebrid=abcdefghijklmnopqrstuvwxyz").with_host("http://localhost");
-        assert_eq!(manifest(&config)["name"], "Torrentio RD");
+        assert_eq!(manifest(&config)["name"], "Torrentio Fork RD");
         assert_eq!(manifest(&config)["catalogs"][0]["id"], "torrentio-realdebrid");
     }
 
@@ -95,7 +95,7 @@ mod tests {
     fn omits_meta_resource_without_debrid() {
         let manifest = manifest(&Config::parse(""));
         assert_eq!(manifest["resources"].as_array().unwrap().len(), 1);
-        assert_eq!(manifest["name"], "Torrentio");
+        assert_eq!(manifest["name"], "Torrentio Fork");
     }
 
     #[test]

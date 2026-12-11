@@ -82,3 +82,32 @@ If every candidate supplies behaviorHints.durationSeconds, cost is average bitra
 (bytes × 8 / seconds); otherwise size is the fallback for releases of the same title.
 The scraper does not know duration for most releases, so this mode never downloads or
 probes every torrent just to sort it. Codec compatibility still depends on the player.
+
+
+## Local fork using the public catalog (no PostgreSQL)
+
+On Windows PowerShell, from this directory:
+
+    $env:TORRENTIO_SOURCE_URL = 'https://torrentio.strem.fun'
+    $env:HOST = '0.0.0.0'
+    $env:PORT = '7000'
+    $env:STATIC_DIR = 'static'
+    cargo run --release -p torrentio-addon
+
+Open http://localhost:7000/sort=qualitysmallest/configure. For a TV on the
+same LAN, replace localhost with the PC's IP, keeping the PC/server running.
+The manifest has its own ID and displays Torrentio Fork.
+
+This mode retrieves raw torrent results from the public service. Filtering,
+qualitysmallest sorting, limits and configured debrid processing still run in
+this fork. User preferences and debrid credentials are never appended to public
+catalog requests. Cache and request coalescing avoid repeated catalog requests.
+The public service remains a dependency: outages or upstream filtering can
+reduce available results. This is not an independent scraper or a complete
+copy of its database. Only protocol torrent entries with valid hashes are
+accepted; upstream direct URLs are discarded. Metadata for provider lookups is
+limited to files observed in responses (bounded memory cache), not full torrent
+file lists. Debrid behavior against real accounts has not been validated here.
+
+Set DATABASE_URI and unset TORRENTIO_SOURCE_URL to use a private PostgreSQL
+catalog instead. If both are present, the explicit public source takes priority.

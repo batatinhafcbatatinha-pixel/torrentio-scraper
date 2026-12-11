@@ -92,12 +92,24 @@ pub fn map_languages<S: AsRef<str>>(languages: &[S]) -> Vec<String> {
 }
 
 pub fn contains_language(title: &str, languages: &[String]) -> bool {
-    languages.iter().filter_map(|language| flag(language)).any(|flag| title.contains(flag))
+    languages.iter().any(|language| {
+        flag(language).is_some_and(|flag| title.contains(flag))
+            || (language == "portuguese" && title.contains("🇧🇷"))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portuguese_and_english_include_brazilian_markers() {
+        let preferred = vec!["portuguese".to_owned(), "english".to_owned()];
+        assert!(contains_language("Audio 🇧🇷", &preferred));
+        assert!(contains_language("Audio 🇵🇹", &preferred));
+        assert!(contains_language("Audio 🇬🇧", &preferred));
+        assert!(!contains_language("Audio 🇫🇷", &preferred));
+    }
 
     #[test]
     fn maps_and_orders_languages() {

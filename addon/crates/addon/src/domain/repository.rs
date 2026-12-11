@@ -4,6 +4,13 @@ use crate::domain::models::{FileRow, Record, TorrentRow};
 
 #[async_trait]
 pub trait TorrentRepository: Send + Sync {
+    /// Remote sources may supply protocol streams instead of database records.
+    async fn source_streams(&self, _kind: &str, _id: &str) -> anyhow::Result<Option<Vec<crate::domain::stream::Stream>>> {
+        Ok(None)
+    }
+
+    async fn close(&self) {}
+
     async fn torrent(&self, info_hash: &str) -> anyhow::Result<Option<TorrentRow>>;
 
     async fn files(&self, info_hashes: &[String]) -> anyhow::Result<Vec<FileRow>>;
