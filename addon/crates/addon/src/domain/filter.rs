@@ -94,7 +94,7 @@ pub const QUALITIES: &[Quality] = &[
     Quality::Unknown,
 ];
 
-const OTHER_EXCLUDED: &[&str] = &["4k", "1080p", "720p", "480p", "SCR", "CAM", "TeleSync", "TeleCine"];
+const OTHER_EXCLUDED: &[&str] = &["4k", "4K", "2160p", "1080p", "720p", "480p", "SCR", "CAM", "TeleSync", "TeleCine"];
 const CAM_ITEMS: &[&str] = &["CAM", "TeleSync", "TeleCine"];
 
 impl Quality {
@@ -138,6 +138,7 @@ impl Quality {
 
     pub fn matches(self, quality: Option<&str>, binge_group: Option<&str>) -> bool {
         let profiles = || hdr_profiles(quality);
+        let resolution = quality.and_then(|q| q.split_whitespace().next());
         match self {
             Self::BrRemux => binge_group.is_some_and(|group| group.contains(self.label())),
             Self::HdrAll => {
@@ -151,10 +152,10 @@ impl Quality {
             }
             Self::ThreeD => profiles().contains("3D"),
             Self::NonThreeD => !profiles().contains("3D"),
-            Self::FourK => quality.is_some_and(|quality| quality.split(' ').next() == Some("4k")),
-            Self::P1080 => quality == Some("1080p"),
-            Self::P720 => quality == Some("720p"),
-            Self::P480 => quality == Some("480p"),
+            Self::FourK => matches!(resolution, Some("4k" | "4K" | "2160p")),
+            Self::P1080 => resolution == Some("1080p"),
+            Self::P720 => resolution == Some("720p"),
+            Self::P480 => resolution == Some("480p"),
             Self::Other => quality.is_some_and(|quality| {
                 !quality.is_empty() && !OTHER_EXCLUDED.contains(&quality.split(' ').next().unwrap_or_default())
             }),
@@ -193,11 +194,27 @@ fn provider_allowed(title: &str, providers: Option<&[String]>) -> bool {
     }
 }
 
+/// Public catalogs can put the resolution on the addon name line.
+pub(super) fn quality_label(name: &str) -> Option<&str> {
+    if let Some(label) = name.lines().nth(1) {
+        return Some(label.trim());
+    }
+    let mut rest = name.trim();
+    while !rest.is_empty() {
+        let (word, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if matches!(word, "4k" | "4K" | "2160p" | "1080p" | "720p" | "480p" | "8k" | "8K") {
+            return Some(rest);
+        }
+        rest = tail.trim_start();
+    }
+    None
+}
+
 fn is_excluded(stream: &Stream, excluded: &[Quality]) -> bool {
     if excluded.is_empty() {
         return false;
     }
-    let quality = stream.name.split('\n').nth(1);
+    let quality = quality_label(&stream.name);
     let binge_group = stream.behavior_hints.as_ref().and_then(|hints| hints.binge_group.as_deref());
     excluded.iter().any(|option| option.matches(quality, binge_group))
 }
@@ -210,6 +227,15 @@ mod tests {
     fn four_k_matches_first_token() {
         assert!(Quality::FourK.matches(Some("4k HDR"), None));
         assert!(!Quality::FourK.matches(Some("1080p"), None));
+    }
+
+    #[test]
+    fn single_line_catalog_names_obey_filters() {
+        for name in ["Torrentio 4k HDR", "Torrentio 4K", "Torrentio 2160p"] {
+            let stream = Stream { name: name.into(), ..Stream::default() };
+            assert!(is_excluded(&stream, &[Quality::FourK]));
+            assert!(!is_excluded(&stream, &[Quality::Unknown, Quality::Other]));
+        }
     }
 
     #[test]

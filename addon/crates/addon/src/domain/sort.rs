@@ -4,7 +4,7 @@ use regex::Regex;
 
 use crate::{
     domain::config::Config,
-    domain::filter::Quality,
+    domain::filter::{Quality, quality_label},
     domain::languages,
     domain::stream::Stream,
     domain::title_helper::{extract_seeders, extract_size},
@@ -171,7 +171,7 @@ fn duration_seconds(stream: &Stream) -> Option<f64> {
 }
 
 fn compact_resolution(name: &str) -> u32 {
-    let label = name.lines().nth(1).unwrap_or_default();
+    let label = quality_label(name).unwrap_or_default();
     if let Some(resolution) = RESOLUTION.find(label) {
         leading_integer(resolution.as_str()).unwrap_or(0)
     } else if EIGHT_K.is_match(label) {
@@ -206,7 +206,7 @@ fn compare_utf16(a: &str, b: &str) -> Ordering {
 }
 
 fn extract_quality(name: &str) -> String {
-    let description = name.split('\n').nth(1);
+    let description = quality_label(name);
     let with_hdr_score = |resolution: &str| {
         if description.is_some_and(|text| HDR.is_match(text)) {
             resolution.replace("0p", "1p")
@@ -238,6 +238,19 @@ mod tests {
 
     fn stream(name: &str, title: &str) -> Stream {
         Stream { name: name.to_owned(), title: title.to_owned(), ..Stream::default() }
+    }
+
+    #[test]
+    fn public_quality_matches_multiline_labels() {
+        for label in ["4k", "1080p", "720p", "4k HDR"] {
+            let public = format!("Torrentio {label}");
+            let local = format!("Torrentio\n{label}");
+            assert_eq!(extract_quality(&public), extract_quality(&local));
+            assert_eq!(compact_resolution(&public), compact_resolution(&local));
+        }
+        assert!(Quality::FourK.matches(quality_label("Torrentio 4k HDR"), None));
+        assert!(Quality::P1080.matches(quality_label("Torrentio 1080p"), None));
+        assert_eq!(quality_label("Torrentio Fork"), None);
     }
 
     #[test]
