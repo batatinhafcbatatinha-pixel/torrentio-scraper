@@ -109,6 +109,60 @@ pub fn retain_requested_streams<T: std::borrow::Borrow<crate::domain::stream::St
     streams.into_iter().zip(verdicts).filter(|(_, verdict)| *verdict != Some(false)).map(|(stream, _)| stream).collect()
 }
 
+/// The single release year a name carries (`Bad Santa 2 [2016].mkv` -> 2016). Names with no year, or with several
+/// different ones (`Duology [2003-2016]`), give `None`; resolutions like 2160 are not years.
+fn single_year(name: &str) -> Option<i32> {
+    let bytes = name.as_bytes();
+    let mut found = None;
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        let digits = &bytes[i..i + 4];
+        let bounded = (i == 0 || !bytes[i - 1].is_ascii_digit())
+            && bytes.get(i + 4).is_none_or(|b| !b.is_ascii_digit());
+        if bounded && digits.iter().all(u8::is_ascii_digit) && (digits.starts_with(b"19") || digits.starts_with(b"20")) {
+            let year: i32 = std::str::from_utf8(digits).ok()?.parse().ok()?;
+            if found.is_some_and(|y| y != year) {
+                return None;
+            }
+            found = Some(year);
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// Drops movie streams whose file names another film's year, such as the sequel inside a duology pack mapped to the
+/// first film. The requested year is the one most streams agree on; without a clear majority nothing is dropped,
+/// and a year off by one is kept (festival vs. release year).
+pub fn retain_requested_movie<T: std::borrow::Borrow<crate::domain::stream::Stream>>(streams: Vec<T>) -> Vec<T> {
+    let years: Vec<Option<i32>> = streams
+        .iter()
+        .map(|stream| {
+            let stream = stream.borrow();
+            let filename = stream.behavior_hints.as_ref().and_then(|h| h.filename.as_deref()).filter(|s| !s.trim().is_empty());
+            let name = filename.unwrap_or_else(|| stream.title.lines().next().unwrap_or(""));
+            single_year(name.rsplit(['/', '\\']).next().unwrap_or(name))
+        })
+        .collect();
+    let mut counts = std::collections::HashMap::new();
+    for year in years.iter().flatten() {
+        *counts.entry(*year).or_insert(0usize) += 1;
+    }
+    let known: usize = counts.values().sum();
+    let Some((&requested, &votes)) = counts.iter().max_by_key(|(_, n)| **n) else { return streams };
+    if votes < 3 || votes * 10 < known * 6 {
+        return streams;
+    }
+    streams
+        .into_iter()
+        .zip(years)
+        .filter(|(_, year)| year.is_none_or(|y| (y - requested).abs() <= 1))
+        .map(|(stream, _)| stream)
+        .collect()
+}
+
 #[cfg(test)]
 mod stream_tests {
     use super::*;
@@ -128,6 +182,29 @@ mod stream_tests {
         let result = retain_requested_streams(streams, "tt0475900:2:8");
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|s| s.title == "Collection"));
+    }
+    #[test]
+    fn bad_santa_drops_the_sequel_file_of_the_duology_pack() {
+        let mut streams = vec![
+            stream("Bad Santa Duology [2003-2016] 1080p BluRay (UKBandit)\nBad Santa 2 [2016].mkv", Some("Bad Santa 2 [2016].mkv")),
+            stream("Bad Santa Duology [2003-2016] 1080p BluRay (UKBandit)\nBad Santa [2003].mkv", Some("Bad Santa [2003].mkv")),
+            stream("Bad Santa Duology 2003 2016 Extended", Some("Bad Santa 2003 Extended 1080p BONE.mkv")),
+            stream("Bad.Santa.2003.UNRATED.2160p.HDR10", None),
+            stream("Bad Santa Unrated (2004) 1080p", None),
+            stream("Плохой Санта / Bad Santa [2003 BDRip 1080p]", None),
+            stream("Bad.Santa.UNRATED.BluRay.1080p", None),
+        ];
+        streams = retain_requested_movie(streams);
+        assert_eq!(streams.len(), 6);
+        assert!(streams.iter().all(|s| !s.title.contains("Bad Santa 2 [2016]")));
+    }
+    #[test]
+    fn movie_guard_needs_a_clear_majority() {
+        let few = vec![stream("Film 2003", None), stream("Film 2016", None)];
+        assert_eq!(retain_requested_movie(few).len(), 2);
+        assert_eq!(single_year("Film.2160p.x265"), None);
+        assert_eq!(single_year("Duology [2003-2016]"), None);
+        assert_eq!(single_year("Bad Santa 2 [2016].mkv"), Some(2016));
     }
     #[test]
     fn preserves_unknown_files_and_unconfirmed_numbering() {

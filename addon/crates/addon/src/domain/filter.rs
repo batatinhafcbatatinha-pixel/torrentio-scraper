@@ -183,6 +183,10 @@ pub fn apply(streams: &[Stream], config: &Config, content_type: ContentType, id:
         // A matching filename confirms numbering even if preferences exclude that release.
         let candidates = super::episode_guard::retain_requested_streams(streams.iter().collect(), id);
         candidates.into_iter().filter(allowed).cloned().collect()
+    } else if content_type == ContentType::Movie {
+        // Majority year comes from every stream, before preferences narrow the list.
+        let candidates = super::episode_guard::retain_requested_movie(streams.iter().collect());
+        candidates.into_iter().filter(allowed).cloned().collect()
     } else {
         streams.iter().filter(allowed).cloned().collect()
     }
