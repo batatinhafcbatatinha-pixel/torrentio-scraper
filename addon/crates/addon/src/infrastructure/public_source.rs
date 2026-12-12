@@ -45,6 +45,17 @@ impl PublicSource {
         Ok(endpoint)
     }
 
+    async fn fetch_catalog(&self, kind: &str, id: &str) -> anyhow::Result<Vec<Stream>> {
+        let mut response = self.client.get(self.endpoint(kind, id)?).send().await?.error_for_status()?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(body.len() + chunk.len() <= 8 * 1024 * 1024, "Catalog response exceeds limit");
+            body.extend_from_slice(&chunk);
+        }
+        let data: Response = serde_json::from_slice(&body)?;
+        Ok(data.streams)
+    }
+
     async fn remember(&self, streams: &mut Vec<Stream>, kind: &str, id: &str) {
         // A catalog response cannot make this server follow arbitrary media URLs.
         streams.retain(|s| s.url.is_none() && s.info_hash.as_ref().is_some_and(|h|
@@ -72,18 +83,55 @@ impl PublicSource {
     }
 }
 
+// Cinemeta separates China and Japan. Some No Reservations packs combine
+// them as "Asia", shifting Florida through Puerto Rico. The public index
+// also mixes seasons. Only accept files naming the requested destination.
+fn destination_override(kind: &str, id: &str) -> Option<(&'static str, &'static [&'static str])> {
+    if kind != "series" {
+        return None;
+    }
+    match id {
+        "tt0475900:2:1" => Some(("tt0475900:2:4", &["china"])),
+        "tt0475900:2:2" => Some(("tt0475900:2:2", &["japan"])),
+        "tt0475900:2:3" => Some(("tt0475900:2:2", &["south florida", "miami"])),
+        "tt0475900:2:4" => Some(("tt0475900:2:3", &["peru"])),
+        "tt0475900:2:5" => Some(("tt0475900:2:4", &["quebec", "canada"])),
+        "tt0475900:2:6" => Some(("tt0475900:2:5", &["sweden"])),
+        "tt0475900:2:7" => Some(("tt0475900:2:6", &["puerto rico"])),
+        _ => None,
+    }
+}
+
+fn retain_destinations(streams: &mut Vec<Stream>, destinations: &[&str]) {
+    streams.retain(|stream| {
+        let Some(hash) = &stream.info_hash else { return false };
+        if stream.url.is_some() || hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let file = stream.behavior_hints.as_ref().and_then(|h| h.filename.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| stream.title.lines().next().unwrap_or(""));
+        let name = file.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
+        let words = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        let title = format!(" {} ", words.join(" "));
+        destinations.iter().any(|place| title.contains(&format!(" {place} ")))
+    });
+}
+
 #[async_trait]
 impl TorrentRepository for PublicSource {
     async fn source_streams(&self, kind: &str, id: &str) -> anyhow::Result<Option<Vec<Stream>>> {
-        let mut response = self.client.get(self.endpoint(kind, id)?).send().await?.error_for_status()?;
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(body.len() + chunk.len() <= 8 * 1024 * 1024, "Catalog response exceeds limit");
-            body.extend_from_slice(&chunk);
+        let mut streams = self.fetch_catalog(kind, id).await?;
+        if let Some((alternate, destinations)) = destination_override(kind, id) {
+            // Prefer the original endpoint if the upstream mapping is repaired.
+            retain_destinations(&mut streams, destinations);
+            if streams.is_empty() && alternate != id {
+                streams = self.fetch_catalog(kind, alternate).await?;
+                retain_destinations(&mut streams, destinations);
+            }
         }
-        let mut data: Response = serde_json::from_slice(&body)?;
-        self.remember(&mut data.streams, kind, id).await;
-        Ok(Some(data.streams))
+        self.remember(&mut streams, kind, id).await;
+        Ok(Some(streams))
     }
     async fn torrent(&self, hash: &str) -> anyhow::Result<Option<TorrentRow>> { Ok(self.torrents.get(hash).await) }
     async fn files(&self, hashes: &[String]) -> anyhow::Result<Vec<FileRow>> {
@@ -100,6 +148,21 @@ impl TorrentRepository for PublicSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_reservations_uses_destinations_only_for_the_shifted_episodes() {
+        let (alt, places) = destination_override("series", "tt0475900:2:7").unwrap();
+        assert_eq!(alt, "tt0475900:2:6");
+        let file = |name: &str| Stream {
+            title: name.to_owned(), info_hash: Some("a".repeat(40)), ..Default::default()
+        };
+        let mut streams = vec![file("S02E06.Puerto.Rico.avi"), file("S04E16.Tokyo.mkv"), file("Puerto Rico/S07E16.Cajun.mkv")];
+        retain_destinations(&mut streams, places);
+        assert_eq!(streams, [file("S02E06.Puerto.Rico.avi")]);
+        assert!(destination_override("series", "tt0475900:2:8").is_none());
+        assert!(destination_override("series", "tt0475901:2:7").is_none());
+        assert!(destination_override("movie", "tt0475900:2:7").is_none());
+    }
+
     #[test]
     fn endpoints_do_not_accept_paths_or_credentials() {
         let source = PublicSource::new("https://example.org").unwrap();
