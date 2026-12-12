@@ -170,19 +170,22 @@ fn hdr_profiles(quality: Option<&str>) -> String {
     quality.map(|quality| quality.split(' ').skip(1).collect::<Vec<_>>().join(",")).unwrap_or_default()
 }
 
-pub fn apply(streams: &[Stream], config: &Config, content_type: ContentType) -> Vec<Stream> {
+pub fn apply(streams: &[Stream], config: &Config, content_type: ContentType, id: &str) -> Vec<Stream> {
     let preferences = config.preferences();
     let providers = preferences.providers.as_deref();
     let size_limit = preferences.size_limit(content_type == ContentType::Movie);
-    streams
-        .iter()
-        .filter(|stream| {
-            provider_allowed(&stream.title, providers)
-                && !is_excluded(stream, &preferences.qualities)
-                && size_limit.is_none_or(|limit| extract_size(&stream.title) <= limit)
-        })
-        .cloned()
-        .collect()
+    let allowed = |stream: &&Stream| {
+        provider_allowed(&stream.title, providers)
+            && !is_excluded(stream, &preferences.qualities)
+            && size_limit.is_none_or(|limit| extract_size(&stream.title) <= limit)
+    };
+    if content_type == ContentType::Series {
+        // A matching filename confirms numbering even if preferences exclude that release.
+        let candidates = super::episode_guard::retain_requested_streams(streams.iter().collect(), id);
+        candidates.into_iter().filter(allowed).cloned().collect()
+    } else {
+        streams.iter().filter(allowed).cloned().collect()
+    }
 }
 
 fn provider_allowed(title: &str, providers: Option<&[String]>) -> bool {
@@ -222,6 +225,18 @@ fn is_excluded(stream: &Stream, excluded: &[Quality]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferences_cannot_restore_a_contradictory_episode() {
+        let streams = [
+            Stream { name: "Torrentio 4k".into(), title: "Show.S02E08.mkv\n⚙️ EZTV".into(), ..Stream::default() },
+            Stream { name: "Torrentio 720p".into(), title: "Show.S07E17.mkv\n⚙️ EZTV".into(), ..Stream::default() },
+        ];
+        let config = Config::parse("providers=eztv|qualityfilter=4k");
+        let select = |input: &[Stream]| apply(input, &config, ContentType::Series, "tt123:2:8");
+        assert_eq!(select(&streams[1..]), streams[1..]);
+        assert!(select(&streams).is_empty());
+    }
 
     #[test]
     fn four_k_matches_first_token() {

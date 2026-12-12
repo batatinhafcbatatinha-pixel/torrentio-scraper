@@ -93,11 +93,15 @@ mod tests {
 }
 
 /// Guard protocol streams after cache retrieval; filenames take precedence over pack titles.
-pub fn retain_requested_streams(streams: Vec<crate::domain::stream::Stream>, id: &str) -> Vec<crate::domain::stream::Stream> {
+pub fn retain_requested_streams<T: std::borrow::Borrow<crate::domain::stream::Stream>>(
+    streams: Vec<T>,
+    id: &str,
+) -> Vec<T> {
     let parts: Vec<_> = id.split(':').collect();
     if parts.len() != 3 || !parts[0].starts_with("tt") { return streams; }
     let (Ok(season), Ok(episode)) = (parts[1].parse::<i32>(), parts[2].parse::<i32>()) else { return streams; };
     let verdicts: Vec<_> = streams.iter().map(|stream| {
+        let stream = stream.borrow();
         let filename = stream.behavior_hints.as_ref().and_then(|h| h.filename.as_deref()).filter(|s| !s.trim().is_empty());
         names_episode(filename.unwrap_or_else(|| stream.title.lines().next().unwrap_or("")), season, episode)
     }).collect();
