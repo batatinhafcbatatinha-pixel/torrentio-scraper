@@ -113,11 +113,18 @@ fn sort_group(streams: Vec<Stream>, config: &Config) -> Vec<Stream> {
     }
 }
 
-fn apply_limit(streams: Vec<Stream>, config: &Config) -> Vec<Stream> {
+fn apply_limit(mut streams: Vec<Stream>, config: &Config) -> Vec<Stream> {
     let preferences = config.preferences();
     let Some(limit) = preferences.limit else {
         return streams;
     };
+    if streams.len() <= limit {
+        return streams;
+    }
+    if matches!(preferences.sort, SortOrder::Seeders | SortOrder::Size) {
+        streams.truncate(limit);
+        return streams;
+    }
     let mut counts: HashMap<String, usize> = HashMap::new();
     streams
         .into_iter()
